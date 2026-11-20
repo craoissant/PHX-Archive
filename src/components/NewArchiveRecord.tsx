@@ -209,7 +209,7 @@ function NewArchiveRecord({
               PHX ARCHIVE
             </p>
 
-            <h2>Add New Shoot</h2>
+            <h2>Add New Project</h2>
 
             <p>Create a new archive record.</p>
           </div>

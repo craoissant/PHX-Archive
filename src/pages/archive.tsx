@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useArchiveRole } from '../hooks/useArchiveRole'
 import NewArchiveRecord from '../components/NewArchiveRecord'
+import { exportArchive, type ArchiveExportFormat } from '../lib/archiveExport'
 import './Archive.css'
 
 
@@ -30,7 +31,158 @@ type ArchiveRecord = {
   } | null
 }
 
+const tableColumns: { label: string; value: (record: ArchiveRecord) => string | number }[] = [
+  { label: 'Client', value: (record) => record.clients?.client_name ?? '' },
+  { label: 'Project', value: (record) => record.project },
+  { label: 'Year', value: (record) => record.year ?? '' },
+  { label: 'Division', value: (record) => record.division },
+  { label: 'Category', value: (record) => record.category },
+  {
+    label: 'Sub-category',
+    value: (record) => [record.sub_category_1, record.sub_category_2, record.sub_category_3]
+      .filter(Boolean).join(' · '),
+  },
+  { label: 'City', value: (record) => record.city ?? '' },
+  { label: 'State', value: (record) => record.state ?? '' },
+  { label: 'HDD Alpha', value: (record) => record.hdd_alpha },
+  { label: 'HDD Beta', value: (record) => record.hdd_beta },
+]
+
+type Client = { client_id: string; client_name: string }
+
 const PAGE_SIZE = 50
+const SHARED_DIVISION = 'phx-and-sfx'
+const SHARED_DIVISION_LABEL = 'PHX + SFX (shared projects)'
+
+type ArchiveFilter = {
+  key: string
+  label: string
+  all: string
+  values: (record: ArchiveRecord) => (string | null)[]
+  normalize?: (value: string) => string
+  compare?: (first: string, second: string) => number
+}
+
+const normalizeCrew = (value: string) => value.trim().toLowerCase()
+
+const archiveFilters: ArchiveFilter[] = [
+  {
+    key: 'division', label: 'Division', all: 'All divisions',
+    values: (record) => [record.division],
+  },
+  {
+    key: 'category', label: 'Category', all: 'All categories',
+    values: (record) => [record.category],
+  },
+  {
+    key: 'subCategory', label: 'Sub-category', all: 'All sub-categories',
+    values: (record) => [record.sub_category_1, record.sub_category_2, record.sub_category_3],
+  },
+  {
+    key: 'state', label: 'State', all: 'All states',
+    values: (record) => [record.state],
+  },
+  {
+    key: 'city', label: 'City', all: 'All cities',
+    values: (record) => [record.city],
+  },
+  {
+    key: 'year', label: 'Year', all: 'All years',
+    values: (record) => [record.year == null ? null : String(record.year)],
+    compare: (first, second) => Number(second) - Number(first),
+  },
+  {
+    key: 'mainCrew', label: 'Main Crew', all: 'All main crew',
+    values: (record) => [record.lead_crew],
+    normalize: normalizeCrew,
+  },
+  {
+    key: 'assistantCrew', label: 'Assistant Crew', all: 'All assistant crew',
+    values: (record) => [record.asst_1, record.asst_2, record.asst_3],
+    normalize: normalizeCrew,
+  },
+  {
+    key: 'hddAlpha', label: 'HDD Alpha', all: 'All HDD Alpha',
+    values: (record) => [record.hdd_alpha],
+  },
+  {
+    key: 'hddBeta', label: 'HDD Beta', all: 'All HDD Beta',
+    values: (record) => [record.hdd_beta],
+  },
+]
+
+const divisionFilterIndex = archiveFilters.findIndex(({ key }) => key === 'division')
+
+function getSharedDivisionRecordIds(records: ArchiveRecord[]) {
+  const projects = new Map<string, { phx: string[]; sfx: string[] }>()
+
+  for (const record of records) {
+    if (record.division !== 'PHX' && record.division !== 'SFX') continue
+
+    const key = JSON.stringify([
+      record.client_id, record.project, record.year, record.city, record.state,
+    ])
+    const project = projects.get(key) ?? { phx: [], sfx: [] }
+    projects.set(key, project)
+    const divisionRecords = record.division === 'PHX' ? project.phx : project.sfx
+    divisionRecords.push(record.archive_id)
+  }
+
+  const sharedRecordIds = new Set<string>()
+  for (const { phx, sfx } of projects.values()) {
+    if (phx.length && sfx.length) {
+      phx.forEach((id) => sharedRecordIds.add(id))
+      sfx.forEach((id) => sharedRecordIds.add(id))
+    }
+  }
+  return sharedRecordIds
+}
+
+function getFilterResults(
+  records: ArchiveRecord[],
+  filters: Record<string, string>,
+  sharedRecordIds: ReadonlySet<string>,
+) {
+  const filteredRecords: ArchiveRecord[] = []
+  const options = archiveFilters.map(() => new Set<string>())
+  const selections = archiveFilters.map(({ key, normalize }) => {
+    const value = filters[key] ?? ''
+    return normalize ? normalize(value) : value
+  })
+
+  for (const record of records) {
+    const values = archiveFilters.map((filter) =>
+      filter.values(record).filter((value): value is string => Boolean(value?.trim())),
+    )
+    // Shared membership uses the full archive, even when search hides one division.
+    if (sharedRecordIds.has(record.archive_id)) {
+      values[divisionFilterIndex].push(SHARED_DIVISION)
+    }
+
+    const mismatches = archiveFilters.filter(({ normalize }, index) => {
+      const selected = selections[index]
+      return selected && !values[index].some((value) =>
+        (normalize ? normalize(value) : value) === selected,
+      )
+    })
+
+    if (mismatches.length === 0) {
+      filteredRecords.push(record)
+    }
+
+    // A dropdown ignores its own selection so it can still offer valid alternatives.
+    archiveFilters.forEach((filter, index) => {
+      if (mismatches.length === 0 || (mismatches.length === 1 && mismatches[0] === filter)) {
+        values[index].forEach((value) => options[index].add(value))
+      }
+    })
+  }
+
+  return {
+    filteredRecords,
+    filterOptions: options.map((values, index) => [...values].sort(archiveFilters[index].compare)),
+  }
+}
 
 function Archive() {
   const { session } = useAuth()
@@ -41,20 +193,13 @@ function Archive() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
+  const [exportFormat, setExportFormat] = useState<ArchiveExportFormat>('csv')
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState('')
+
   const [search, setSearch] = useState('')
 
-  const [yearFilter, setYearFilter] = useState('')
-  const [divisionFilter, setDivisionFilter] = useState('')
-  const [categoryFilter, setCategoryFilter] = useState('')
-  const [mainCrewFilter, setMainCrewFilter] = useState('')
-  const [assistantCrewFilter, setAssistantCrewFilter] =
-    useState('')
-  const [subCategoryFilter, setSubCategoryFilter] =
-    useState('')
-  const [cityFilter, setCityFilter] = useState('')
-  const [stateFilter, setStateFilter] = useState('')
-  const [hddAlphaFilter, setHddAlphaFilter] = useState('')
-  const [hddBetaFilter, setHddBetaFilter] = useState('')
+  const [filters, setFilters] = useState<Record<string, string>>({})
   const [page, setPage] = useState(1)
 
   const [selectedRecord, setSelectedRecord] =
@@ -62,6 +207,11 @@ function Archive() {
 
   const [editingRecord, setEditingRecord] =
     useState<ArchiveRecord | null>(null)
+
+  const [editClients, setEditClients] = useState<Client[]>([])
+  const [loadingEditClients, setLoadingEditClients] = useState(false)
+  const [editClientError, setEditClientError] = useState('')
+  const [savingEdit, setSavingEdit] = useState(false)
 
   const [archivingRecord, setArchivingRecord] =
     useState<ArchiveRecord | null>(null)
@@ -261,7 +411,7 @@ function Archive() {
           weight: 0.5,
         },
       ],
-      threshold: 0.35,
+      threshold: 0.25,
       ignoreLocation: true,
       minMatchCharLength: 2,
     })
@@ -283,126 +433,14 @@ function Archive() {
    * --------------------------------------------------------------------------
    */
 
-  const filteredRecords = useMemo(() => {
-    return searchedRecords.filter((record) => {
-      if (
-        yearFilter &&
-        String(record.year) !== yearFilter
-      ) {
-        return false
-      }
+  const sharedRecordIds = useMemo(() => getSharedDivisionRecordIds(records), [records])
 
-      if (
-        divisionFilter &&
-        record.division !== divisionFilter
-      ) {
-        return false
-      }
+  const { filteredRecords, filterOptions } = useMemo(
+    () => getFilterResults(searchedRecords, filters, sharedRecordIds),
+    [searchedRecords, filters, sharedRecordIds],
+  )
 
-      if (
-        categoryFilter &&
-        record.category !== categoryFilter
-      ) {
-        return false
-      }
-
-      // Main Crew filter
-      if (
-        mainCrewFilter &&
-        record.lead_crew?.trim().toLowerCase() !==
-          mainCrewFilter.trim().toLowerCase()
-      ) {
-        return false
-      }
-
-      // Assistant Crew filter
-      if (
-        assistantCrewFilter &&
-        ![
-          record.asst_1,
-          record.asst_2,
-          record.asst_3,
-        ].some(
-          (crew) =>
-            crew?.trim().toLowerCase() ===
-            assistantCrewFilter.trim().toLowerCase(),
-        )
-      ) {
-        return false
-      }
-
-      if (subCategoryFilter) {
-        const matchesSubCategory =
-          record.sub_category_1 ===
-            subCategoryFilter ||
-          record.sub_category_2 ===
-            subCategoryFilter ||
-          record.sub_category_3 ===
-            subCategoryFilter
-
-        if (!matchesSubCategory) {
-          return false
-        }
-      }
-
-      if (
-        cityFilter &&
-        record.city !== cityFilter
-      ) {
-        return false
-      }
-
-      if (
-        stateFilter &&
-        record.state !== stateFilter
-      ) {
-        return false
-      }
-
-      if (
-        hddAlphaFilter &&
-        record.hdd_alpha !== hddAlphaFilter
-      ) {
-        return false
-      }
-
-      if (
-        hddBetaFilter &&
-        record.hdd_beta !== hddBetaFilter
-      ) {
-        return false
-      }
-
-      return true
-    })
-  }, [
-    searchedRecords,
-    yearFilter,
-    divisionFilter,
-    categoryFilter,
-    mainCrewFilter,
-    assistantCrewFilter,
-    subCategoryFilter,
-    cityFilter,
-    stateFilter,
-    hddAlphaFilter,
-    hddBetaFilter,
-  ])
-
-  /*
-   * --------------------------------------------------------------------------
-   * Filter options
-   * --------------------------------------------------------------------------
-   */
-
-  const years = useMemo(() => {
-    return Array.from(
-      new Set(
-        records.map((record) => record.year),
-      ),
-    ).sort((a, b) => b - a)
-  }, [records])
-
+  // Keep record forms populated from the full archive.
   const divisions = useMemo(() => {
     return Array.from(
       new Set(
@@ -415,23 +453,6 @@ function Archive() {
     return Array.from(
       new Set(
         records.map((record) => record.category),
-      ),
-    ).sort()
-  }, [records])
-
-  const subCategories = useMemo(() => {
-    return Array.from(
-      new Set(
-        records.flatMap((record) =>
-          [
-            record.sub_category_1,
-            record.sub_category_2,
-            record.sub_category_3,
-          ].filter(
-            (value): value is string =>
-              Boolean(value),
-          ),
-        ),
       ),
     ).sort()
   }, [records])
@@ -604,22 +625,6 @@ function Archive() {
   }, [filteredRecords, page])
 
   useEffect(() => {
-    setPage(1)
-  }, [
-    search,
-    yearFilter,
-    divisionFilter,
-    categoryFilter,
-    mainCrewFilter,
-    assistantCrewFilter,
-    subCategoryFilter,
-    cityFilter,
-    stateFilter,
-    hddAlphaFilter,
-    hddBetaFilter,
-  ])
-
-  useEffect(() => {
     if (page > totalPages) {
       setPage(totalPages)
     }
@@ -631,18 +636,43 @@ function Archive() {
    * --------------------------------------------------------------------------
    */
 
+  async function handleExport() {
+    if (exporting || filteredRecords.length === 0) return
+
+    setExporting(true)
+    setExportError('')
+    try {
+      // Order the active facets by subject, category, production, place, and time.
+      const facetOrder = [
+        'category', 'subCategory', 'division', 'mainCrew', 'assistantCrew',
+        'hddAlpha', 'hddBeta', 'city', 'state', 'year',
+      ]
+      const facets = facetOrder.flatMap((key) => {
+        const value = filters[key]
+        if (!value) return []
+        if (value === SHARED_DIVISION && key === 'division') return [SHARED_DIVISION_LABEL]
+        const label = archiveFilters.find((filter) => filter.key === key)?.label
+        return [label + ' ' + value]
+      })
+      if (search.trim()) facets.unshift('Search “' + search.trim() + '”')
+
+      await exportArchive(
+        exportFormat,
+        tableColumns.map((column) => column.label),
+        filteredRecords.map((record) => tableColumns.map((column) => column.value(record))),
+        'PHX Archive — ' + (facets.length ? facets.join(' · ') : 'All projects'),
+      )
+    } catch (error) {
+      console.error('Archive export failed:', error)
+      setExportError('Could not download the archive. Try again.')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   function clearFilters() {
     setSearch('')
-    setYearFilter('')
-    setDivisionFilter('')
-    setCategoryFilter('')
-    setMainCrewFilter('')
-    setAssistantCrewFilter('')
-    setSubCategoryFilter('')
-    setCityFilter('')
-    setStateFilter('')
-    setHddAlphaFilter('')
-    setHddBetaFilter('')
+    setFilters({})
     setPage(1)
   }
 
@@ -652,12 +682,34 @@ function Archive() {
    * --------------------------------------------------------------------------
    */
 
+  async function openRecordEditor(record: ArchiveRecord) {
+    setEditClients([])
+    setEditClientError('')
+    setLoadingEditClients(true)
+    setEditingRecord(record)
+
+    try {
+      const { data, error } = await supabase
+        .from('clients')
+        .select('client_id, client_name')
+        .order('client_name')
+        .order('client_id')
+
+      if (error) throw error
+      setEditClients(data ?? [])
+    } catch {
+      setEditClientError('Could not load other clients. Reopen the editor to retry.')
+    } finally {
+      setLoadingEditClients(false)
+    }
+  }
+
   async function handleUpdateRecord(
     event: React.FormEvent<HTMLFormElement>,
   ) {
     event.preventDefault()
 
-    if (!editingRecord) {
+    if (!editingRecord || loadingEditClients || savingEdit) {
       return
     }
 
@@ -665,7 +717,16 @@ function Archive() {
       event.currentTarget,
     )
 
+    const clientId = String(formData.get('client_id') ?? editingRecord.client_id)
+    const client = editClients.find((entry) => entry.client_id === clientId)
+    if (!client && clientId !== editingRecord.client_id) {
+      setEditClientError('Select a client from the list.')
+      return
+    }
+
     const updatedValues = {
+      client_id: clientId,
+      clients: client ? { client_name: client.client_name } : editingRecord.clients,
       hdd_alpha: String(
         formData.get('hdd_alpha') ?? '',
       ),
@@ -746,14 +807,14 @@ function Archive() {
           : null,
     }
 
-    const { error } =
-      await supabase.rpc(
+    setSavingEdit(true)
+    try {
+      const { error } = await supabase.rpc(
         'update_archive_record',
         {
           p_archive_id:
             editingRecord.archive_id,
-          p_client_id:
-            editingRecord.client_id,
+          p_client_id: clientId,
           p_hdd_alpha:
             updatedValues.hdd_alpha,
           p_hdd_beta:
@@ -787,42 +848,43 @@ function Archive() {
         },
       )
 
-    if (error) {
-      console.error(
-        'Update failed:',
-        error,
+      if (error) throw error
+
+      setRecords(
+        (currentRecords) =>
+          currentRecords.map(
+            (record) =>
+              record.archive_id ===
+              editingRecord.archive_id
+                ? {
+                    ...record,
+                    ...updatedValues,
+                  }
+                : record,
+          ),
       )
-      alert(error.message)
-      return
-    }
 
-    setRecords(
-      (currentRecords) =>
-        currentRecords.map(
-          (record) =>
-            record.archive_id ===
+      setSelectedRecord(
+        (current) =>
+          current &&
+          current.archive_id ===
             editingRecord.archive_id
-              ? {
-                  ...record,
-                  ...updatedValues,
-                }
-              : record,
-        ),
-    )
+            ? {
+                ...current,
+                ...updatedValues,
+              }
+            : current,
+      )
 
-    setSelectedRecord(
-      (current) =>
-        current &&
-        current.archive_id ===
-          editingRecord.archive_id
-          ? {
-              ...current,
-              ...updatedValues,
-            }
-          : current,
-    )
-
-    setEditingRecord(null)
+      setEditingRecord(null)
+    } catch (error) {
+      console.error('Update failed:', error)
+      alert(error && typeof error === 'object' && 'message' in error
+        ? String(error.message)
+        : 'Could not save record.')
+    } finally {
+      setSavingEdit(false)
+    }
   }
 
   /*
@@ -942,7 +1004,7 @@ function Archive() {
                   setShowNewRecord(true)
                 }
               >
-                + Add New Shoot
+                + Add New Project
               </button>
             )}
 
@@ -974,9 +1036,10 @@ function Archive() {
             id="archive-search"
             type="search"
             value={search}
-            onChange={(event) =>
+            onChange={(event) => {
               setSearch(event.target.value)
-            }
+              setPage(1)
+            }}
             placeholder="Search client, project, category, crew, HDD, city..."
             className="archive-search-input"
           />
@@ -988,15 +1051,7 @@ function Archive() {
 
         <section className="archive-filters">
           <div className="archive-filter-header">
-            <div>
-              <p className="archive-filter-eyebrow">
-                Refine
-              </p>
-
-              <h2>
-                Filters
-              </h2>
-            </div>
+            <h2>Filters</h2>
 
             <button
               type="button"
@@ -1008,277 +1063,37 @@ function Archive() {
           </div>
 
           <div className="archive-filter-grid">
+            {archiveFilters.map(({ key, label, all }, index) => {
+              const value = filters[key] ?? ''
+              const options = filterOptions[index]
+              const getLabel = (option: string) =>
+                key === 'division' && option === SHARED_DIVISION ? SHARED_DIVISION_LABEL : option
 
-            <label>
-              Year
+              return (
+                <label key={key}>
+                  {label}
 
-              <select
-                value={yearFilter}
-                onChange={(event) =>
-                  setYearFilter(
-                    event.target.value,
-                  )
-                }
-              >
-                <option value="">
-                  All years
-                </option>
-
-                {years.map((year) => (
-                  <option
-                    key={year}
-                    value={year}
+                  <select
+                    value={value}
+                    onChange={(event) => {
+                      const nextValue = event.target.value
+                      setFilters((current) => ({ ...current, [key]: nextValue }))
+                      setPage(1)
+                    }}
                   >
-                    {year}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label>
-              Division
-
-              <select
-                value={divisionFilter}
-                onChange={(event) =>
-                  setDivisionFilter(
-                    event.target.value,
-                  )
-                }
-              >
-                <option value="">
-                  All divisions
-                </option>
-
-                {divisions.map(
-                  (division) => (
-                    <option
-                      key={division}
-                      value={division}
-                    >
-                      {division}
-                    </option>
-                  ),
-                )}
-              </select>
-            </label>
-
-            <label>
-              Category
-
-              <select
-                value={categoryFilter}
-                onChange={(event) =>
-                  setCategoryFilter(
-                    event.target.value,
-                  )
-                }
-              >
-                <option value="">
-                  All categories
-                </option>
-
-                {categories.map(
-                  (category) => (
-                    <option
-                      key={category}
-                      value={category}
-                    >
-                      {category}
-                    </option>
-                  ),
-                )}
-              </select>
-            </label>
-
-            <label>
-              Main Crew
-
-              <select
-                value={mainCrewFilter}
-                onChange={(event) =>
-                  setMainCrewFilter(
-                    event.target.value,
-                  )
-                }
-              >
-                <option value="">
-                  All main crew
-                </option>
-
-                {mainCrewOptions.map(
-                  (crew) => (
-                    <option
-                      key={crew}
-                      value={crew}
-                    >
-                      {crew}
-                    </option>
-                  ),
-                )}
-              </select>
-            </label>
-
-            <label>
-              Assistant Crew
-
-              <select
-                value={assistantCrewFilter}
-                onChange={(event) =>
-                  setAssistantCrewFilter(
-                    event.target.value,
-                  )
-                }
-              >
-                <option value="">
-                  All assistant crew
-                </option>
-
-                {assistantCrewOptions.map(
-                  (crew) => (
-                    <option
-                      key={crew}
-                      value={crew}
-                    >
-                      {crew}
-                    </option>
-                  ),
-                )}
-              </select>
-            </label>
-
-            <label>
-              Sub-category
-
-              <select
-                value={subCategoryFilter}
-                onChange={(event) =>
-                  setSubCategoryFilter(
-                    event.target.value,
-                  )
-                }
-              >
-                <option value="">
-                  All sub-categories
-                </option>
-
-                {subCategories.map(
-                  (subCategory) => (
-                    <option
-                      key={subCategory}
-                      value={subCategory}
-                    >
-                      {subCategory}
-                    </option>
-                  ),
-                )}
-              </select>
-            </label>
-
-            <label>
-              City
-
-              <select
-                value={cityFilter}
-                onChange={(event) =>
-                  setCityFilter(
-                    event.target.value,
-                  )
-                }
-              >
-                <option value="">
-                  All cities
-                </option>
-
-                {cities.map((city) => (
-                  <option
-                    key={city}
-                    value={city}
-                  >
-                    {city}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label>
-              State
-
-              <select
-                value={stateFilter}
-                onChange={(event) =>
-                  setStateFilter(
-                    event.target.value,
-                  )
-                }
-              >
-                <option value="">
-                  All states
-                </option>
-
-                {states.map((state) => (
-                  <option
-                    key={state}
-                    value={state}
-                  >
-                    {state}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label>
-              HDD Alpha
-
-              <select
-                value={hddAlphaFilter}
-                onChange={(event) =>
-                  setHddAlphaFilter(
-                    event.target.value,
-                  )
-                }
-              >
-                <option value="">
-                  All HDD Alpha
-                </option>
-
-                {hddAlphas.map((hdd) => (
-                  <option
-                    key={hdd}
-                    value={hdd}
-                  >
-                    {hdd}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label>
-              HDD Beta
-
-              <select
-                value={hddBetaFilter}
-                onChange={(event) =>
-                  setHddBetaFilter(
-                    event.target.value,
-                  )
-                }
-              >
-                <option value="">
-                  All HDD Beta
-                </option>
-
-                {hddBetas.map((hdd) => (
-                  <option
-                    key={hdd}
-                    value={hdd}
-                  >
-                    {hdd}
-                  </option>
-                ))}
-              </select>
-            </label>
-
+                    <option value="">{all}</option>
+                    {value && !options.includes(value) && (
+                      <option value={value} disabled>
+                        {getLabel(value)} (no matches)
+                      </option>
+                    )}
+                    {options.map((option) => (
+                      <option key={option} value={option}>{getLabel(option)}</option>
+                    ))}
+                  </select>
+                </label>
+              )
+            })}
           </div>
         </section>
 
@@ -1297,8 +1112,27 @@ function Archive() {
             </span>
           </div>
 
-          <div className="archive-page-count">
-            Page {page} of {totalPages}
+          <div className="archive-results-actions">
+            {!error && filteredRecords.length > 0 && (
+              <div className="archive-export">
+                <select
+                  aria-label="Download format"
+                  value={exportFormat}
+                  onChange={(event) => setExportFormat(event.target.value as ArchiveExportFormat)}
+                  disabled={exporting}
+                >
+                  <option value="csv">CSV</option>
+                  <option value="xlsx">XLSX</option>
+                  <option value="pdf">PDF</option>
+                </select>
+                <button type="button" onClick={handleExport} disabled={exporting}>
+                  {exporting ? 'Preparing…' : 'Download results'}
+                </button>
+              </div>
+            )}
+            <div className="archive-page-count">
+              Page {page} of {totalPages}
+            </div>
           </div>
         </div>
 
@@ -1306,6 +1140,7 @@ function Archive() {
         {/* Table */}
         {/* ---------------------------------------------------------------- */}
 
+        {exportError && <p className="archive-error" role="alert">{exportError}</p>}
         <section className="archive-table-section">
           {error ? (
             <div className="archive-error">
@@ -1320,16 +1155,7 @@ function Archive() {
               <table className="archive-table">
                 <thead>
                   <tr>
-                    <th>Client</th>
-                    <th>Project</th>
-                    <th>Year</th>
-                    <th>Division</th>
-                    <th>Category</th>
-                    <th>Sub-category</th>
-                    <th>City</th>
-                    <th>State</th>
-                    <th>HDD Alpha</th>
-                    <th>HDD Beta</th>
+                    {tableColumns.map(({ label }) => <th key={label}>{label}</th>)}
                   </tr>
                 </thead>
 
@@ -1343,54 +1169,9 @@ function Archive() {
                         }
                         className="archive-table-row"
                       >
-                        <td>
-                          {record.clients
-                            ?.client_name ??
-                            '—'}
-                        </td>
-
-                        <td>
-                          {record.project}
-                        </td>
-
-                        <td>
-                          {record.year}
-                        </td>
-
-                        <td>
-                          {record.division}
-                        </td>
-
-                        <td>
-                          {record.category}
-                        </td>
-
-                        <td>
-                          {[
-                            record.sub_category_1,
-                            record.sub_category_2,
-                            record.sub_category_3,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ') ||
-                            '—'}
-                        </td>
-
-                        <td>
-                          {record.city || '—'}
-                        </td>
-
-                        <td>
-                          {record.state || '—'}
-                        </td>
-
-                        <td>
-                          {record.hdd_alpha}
-                        </td>
-
-                        <td>
-                          {record.hdd_beta}
-                        </td>
+                        {tableColumns.map(({ label, value }) => (
+                          <td key={label}>{value(record) || '—'}</td>
+                        ))}
                       </tr>
                     ),
                   )}
@@ -1512,11 +1293,7 @@ function Archive() {
                     <button
                       type="button"
                       className="archive-edit-button"
-                      onClick={() =>
-                        setEditingRecord(
-                          selectedRecord,
-                        )
-                      }
+                      onClick={() => openRecordEditor(selectedRecord)}
                     >
                       Edit Record
                     </button>
@@ -1770,8 +1547,8 @@ function Archive() {
               className="archive-edit-overlay"
               onMouseDown={(event) => {
                 if (
-                  event.target ===
-                  event.currentTarget
+                  event.target === event.currentTarget &&
+                  !loadingEditClients && !savingEdit
                 ) {
                   setEditingRecord(null)
                 }
@@ -1800,6 +1577,7 @@ function Archive() {
                     onClick={() =>
                       setEditingRecord(null)
                     }
+                    disabled={loadingEditClients || savingEdit}
                     aria-label="Close edit form"
                   >
                     ×
@@ -1815,6 +1593,29 @@ function Archive() {
                   className="archive-edit-form"
                 >
                   <div className="archive-edit-content">
+                    <label className="archive-edit-client">
+                      Client
+
+                      <select
+                        name="client_id"
+                        defaultValue={editingRecord.client_id}
+                        disabled={loadingEditClients || savingEdit}
+                        required
+                      >
+                        <option value={editingRecord.client_id}>
+                          {editingRecord.clients?.client_name || 'Current client'}
+                        </option>
+                        {editClients
+                          .filter((client) => client.client_id !== editingRecord.client_id)
+                          .map((client) => (
+                            <option key={client.client_id} value={client.client_id}>
+                              {client.client_name}
+                            </option>
+                          ))}
+                      </select>
+                      {loadingEditClients && <span role="status">Loading clients…</span>}
+                      {editClientError && <span role="alert">{editClientError}</span>}
+                    </label>
 
                     <label>
                       HDD Alpha
@@ -2083,6 +1884,7 @@ function Archive() {
                     <button
                       type="button"
                       className="archive-edit-cancel"
+                      disabled={loadingEditClients || savingEdit}
                       onClick={() =>
                         setEditingRecord(null)
                       }
@@ -2093,8 +1895,9 @@ function Archive() {
                     <button
                       type="submit"
                       className="archive-edit-save"
+                      disabled={loadingEditClients || savingEdit}
                     >
-                      Save changes
+                      {savingEdit ? 'Saving…' : 'Save changes'}
                     </button>
                   </div>
 

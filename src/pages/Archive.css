@@ -196,7 +196,7 @@
     ========================================================================== */
 
   .archive-filters {
-    padding: 26px 0 28px;
+    padding: 20px 0 22px;
 
     border-top: 1px solid var(--phx-grey-200);
     border-bottom: 1px solid var(--phx-grey-300);
@@ -207,18 +207,7 @@
     align-items: flex-end;
     justify-content: space-between;
 
-    margin-bottom: 22px;
-  }
-
-  .archive-filter-eyebrow {
-    margin: 0 0 5px;
-
-    color: var(--phx-grey-500);
-
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+    margin-bottom: 16px;
   }
 
   .archive-filter-header h2 {
@@ -267,9 +256,9 @@
     display: grid;
 
     grid-template-columns:
-      repeat(4, minmax(0, 1fr));
+      repeat(5, minmax(0, 1fr));
 
-    gap: 18px 16px;
+    gap: 12px;
   }
 
   .archive-filter-grid label {
@@ -940,6 +929,10 @@
     padding: 32px 40px;
   }
 
+  .archive-edit-client {
+    grid-column: 1 / -1;
+  }
+
   .archive-edit-content label {
     display: flex;
     flex-direction: column;
@@ -957,7 +950,8 @@
     text-transform: uppercase;
   }
 
-  .archive-edit-content input {
+  .archive-edit-content input,
+  .archive-edit-content select {
     width: 100%;
 
     box-sizing: border-box;
@@ -982,11 +976,13 @@
       box-shadow 140ms ease;
   }
 
-  .archive-edit-content input:hover {
+  .archive-edit-content input:hover,
+  .archive-edit-content select:hover {
     border-color: var(--phx-grey-500);
   }
 
-  .archive-edit-content input:focus {
+  .archive-edit-content input:focus,
+  .archive-edit-content select:focus {
     border-color: var(--phx-black);
 
     box-shadow:
@@ -1218,6 +1214,10 @@
    ========================================================= */
 
 @media (max-width: 900px) {
+  .archive-filter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .archive-content {
     padding: 32px 24px 48px;
   }
@@ -1232,10 +1232,6 @@
 
   .archive-search {
     max-width: none;
-  }
-
-  .archive-filter-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .archive-detail-panel {
@@ -1267,10 +1263,6 @@
 
   .archive-search {
     margin-top: 24px;
-  }
-
-  .archive-filter-grid {
-    grid-template-columns: 1fr;
   }
 
   .archive-table-wrapper {
@@ -1387,11 +1379,6 @@
       padding-top: 5px;
     }
 
-    .archive-filter-grid {
-      grid-template-columns:
-        repeat(2, minmax(0, 1fr));
-    }
-
     .archive-table-wrapper {
       margin-left: -20px;
       margin-right: -20px;
@@ -1465,12 +1452,6 @@
 
     .archive-filter-header {
       align-items: flex-start;
-    }
-
-    .archive-filter-grid {
-      grid-template-columns: 1fr;
-
-      gap: 14px;
     }
 
     .archive-results-header {
@@ -1616,4 +1597,42 @@
 
 .archive-add-button:active {
   transform: translateY(1px);
+}
+
+@media (max-width: 360px) {
+  .archive-filter-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.archive-results-actions,
+.archive-export {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.archive-results-actions {
+  justify-content: flex-end;
+  gap: 8px 16px;
+}
+
+.archive-export select,
+.archive-export button {
+  min-height: 34px;
+  padding: 4px 10px;
+  border: 1px solid var(--phx-grey-300);
+  background: var(--phx-white);
+  color: var(--phx-black);
+  font: inherit;
+  font-size: 12px;
+}
+
+.archive-export button:enabled {
+  cursor: pointer;
+}
+
+.archive-export button:enabled:hover {
+  border-color: var(--phx-black);
 }
