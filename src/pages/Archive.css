@@ -931,6 +931,12 @@
 
   .archive-edit-client {
     grid-column: 1 / -1;
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+    margin: 0;
+    padding: 12px;
+    border: 1px solid var(--phx-grey-300);
   }
 
   .archive-edit-content label {

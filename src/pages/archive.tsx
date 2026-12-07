@@ -208,6 +208,8 @@ function Archive() {
   const [editingRecord, setEditingRecord] =
     useState<ArchiveRecord | null>(null)
 
+  const [editClientAction, setEditClientAction] = useState<'existing' | 'create' | 'rename'>('existing')
+  const [editClientSearch, setEditClientSearch] = useState('')
   const [editClients, setEditClients] = useState<Client[]>([])
   const [loadingEditClients, setLoadingEditClients] = useState(false)
   const [editClientError, setEditClientError] = useState('')
@@ -683,6 +685,8 @@ function Archive() {
    */
 
   async function openRecordEditor(record: ArchiveRecord) {
+    setEditClientAction('existing')
+    setEditClientSearch('')
     setEditClients([])
     setEditClientError('')
     setLoadingEditClients(true)
@@ -719,10 +723,13 @@ function Archive() {
 
     const clientId = String(formData.get('client_id') ?? editingRecord.client_id)
     const client = editClients.find((entry) => entry.client_id === clientId)
-    if (!client && clientId !== editingRecord.client_id) {
+    if (editClientAction === 'existing' && !client && clientId !== editingRecord.client_id) {
       setEditClientError('Select a client from the list.')
       return
     }
+
+    const clientName = String(formData.get('client_name') ?? '').trim()
+    if (editClientAction !== 'existing' && !clientName) return
 
     const updatedValues = {
       client_id: clientId,
@@ -809,9 +816,8 @@ function Archive() {
 
     setSavingEdit(true)
     try {
-      const { error } = await supabase.rpc(
-        'update_archive_record',
-        {
+      const { error, data } = editClientAction === 'existing'
+        ? await supabase.rpc('update_archive_record', {
           p_archive_id:
             editingRecord.archive_id,
           p_client_id: clientId,
@@ -845,10 +851,23 @@ function Archive() {
             updatedValues.city,
           p_state:
             updatedValues.state,
-        },
-      )
+        })
+        : await supabase.rpc('update_archive_record_client', {
+          p_record: {
+            ...updatedValues,
+            archive_id: editingRecord.archive_id,
+            client_id: editingRecord.client_id,
+          },
+          p_action: editClientAction,
+          p_client_name: clientName,
+        })
 
       if (error) throw error
+      if (editClientAction !== 'existing') {
+        const savedClient: Client = data
+        updatedValues.client_id = savedClient.client_id
+        updatedValues.clients = { client_name: savedClient.client_name }
+      }
 
       setRecords(
         (currentRecords) =>
@@ -860,7 +879,9 @@ function Archive() {
                     ...record,
                     ...updatedValues,
                   }
-                : record,
+                : editClientAction === 'rename' && record.client_id === updatedValues.client_id
+                  ? { ...record, clients: updatedValues.clients }
+                  : record,
           ),
       )
 
@@ -1593,29 +1614,74 @@ function Archive() {
                   className="archive-edit-form"
                 >
                   <div className="archive-edit-content">
-                    <label className="archive-edit-client">
-                      Client
-
-                      <select
-                        name="client_id"
-                        defaultValue={editingRecord.client_id}
-                        disabled={loadingEditClients || savingEdit}
-                        required
-                      >
-                        <option value={editingRecord.client_id}>
-                          {editingRecord.clients?.client_name || 'Current client'}
-                        </option>
-                        {editClients
-                          .filter((client) => client.client_id !== editingRecord.client_id)
-                          .map((client) => (
-                            <option key={client.client_id} value={client.client_id}>
-                              {client.client_name}
-                            </option>
-                          ))}
-                      </select>
+                    <fieldset className="archive-edit-client" disabled={loadingEditClients || savingEdit}>
+                      <legend>Client</legend>
+                      <label>
+                        Client action
+                        <select
+                          value={editClientAction}
+                          onChange={(event) => {
+                            const action = event.target.value
+                            if (action === 'existing' || action === 'create' || action === 'rename') {
+                              setEditClientAction(action)
+                            }
+                          }}
+                        >
+                          <option value="existing">Select existing client</option>
+                          <option value="create">Create a new client for this project</option>
+                          <option value="rename">Rename current client across all projects</option>
+                        </select>
+                      </label>
+                      {editClientAction === 'existing' ? (
+                        <>
+                          <label>
+                            Search clients
+                            <input
+                              type="search"
+                              value={editClientSearch}
+                              onChange={(event) => setEditClientSearch(event.target.value)}
+                            />
+                          </label>
+                          <label>
+                            Matching clients
+                            <select
+                              key={editClientSearch}
+                              name="client_id"
+                              defaultValue={editClientSearch.trim() ? '' : editingRecord.client_id}
+                              required
+                            >
+                              {editClientSearch.trim() && <option value="">Select a match</option>}
+                              {!editClientSearch.trim() && (
+                                <option value={editingRecord.client_id}>
+                                  {editingRecord.clients?.client_name || 'Current client'}
+                                </option>
+                              )}
+                              {editClients
+                                .filter((client) => (editClientSearch.trim() || client.client_id !== editingRecord.client_id)
+                                  && client.client_name.toLowerCase().includes(editClientSearch.trim().toLowerCase()))
+                                .map((client) => (
+                                  <option key={client.client_id} value={client.client_id}>{client.client_name}</option>
+                                ))}
+                            </select>
+                          </label>
+                        </>
+                      ) : (
+                        <label>
+                          {editClientAction === 'rename' ? 'Rename ' + (editingRecord.clients?.client_name || 'current client') : 'New client name'}
+                          <input
+                            key={editClientAction}
+                            name="client_name"
+                            defaultValue={editClientAction === 'rename'
+                              ? editingRecord.clients?.client_name ?? ''
+                              : editClientSearch.trim()}
+                            pattern=".*\S.*"
+                            required
+                          />
+                        </label>
+                      )}
                       {loadingEditClients && <span role="status">Loading clients…</span>}
                       {editClientError && <span role="alert">{editClientError}</span>}
-                    </label>
+                    </fieldset>
 
                     <label>
                       HDD Alpha
