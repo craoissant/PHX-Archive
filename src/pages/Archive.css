@@ -146,6 +146,33 @@
     text-transform: uppercase;
   }
 
+  .archive-search-controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .archive-search-mode {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    color: var(--phx-grey-700);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .archive-search-mode input {
+    margin: 0;
+    accent-color: var(--phx-black);
+  }
+
+  @media (max-width: 480px) {
+    .archive-search-controls {
+      flex-wrap: wrap;
+    }
+  }
+
   .archive-search-input {
     display: block;
 

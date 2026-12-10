@@ -48,6 +48,25 @@ const tableColumns: { label: string; value: (record: ArchiveRecord) => string | 
   { label: 'HDD Beta', value: (record) => record.hdd_beta },
 ]
 
+const archiveSearchKeys = [
+  { name: 'clients.client_name', weight: 2 },
+  { name: 'project', weight: 2 },
+  { name: 'category', weight: 1.5 },
+  { name: 'sub_category_1', weight: 1.2 },
+  { name: 'sub_category_2', weight: 1.2 },
+  { name: 'sub_category_3', weight: 1.2 },
+  { name: 'lead_crew', weight: 1 },
+  { name: 'asst_1', weight: 0.8 },
+  { name: 'asst_2', weight: 0.8 },
+  { name: 'asst_3', weight: 0.8 },
+  { name: 'city', weight: 1 },
+  { name: 'state', weight: 1 },
+  { name: 'hdd_alpha', weight: 0.8 },
+  { name: 'hdd_beta', weight: 0.8 },
+  { name: 'division', weight: 1 },
+  { name: 'year', weight: 0.5 },
+] satisfies { name: keyof ArchiveRecord | 'clients.client_name'; weight: number }[]
+
 type Client = { client_id: string; client_name: string }
 
 const PAGE_SIZE = 50
@@ -198,6 +217,7 @@ function Archive() {
   const [exportError, setExportError] = useState('')
 
   const [search, setSearch] = useState('')
+  const [exactSearch, setExactSearch] = useState(false)
 
   const [filters, setFilters] = useState<Record<string, string>>({})
   const [page, setPage] = useState(1)
@@ -347,72 +367,7 @@ function Archive() {
 
   const fuse = useMemo(() => {
     return new Fuse(records, {
-      keys: [
-        {
-          name: 'clients.client_name',
-          weight: 2,
-        },
-        {
-          name: 'project',
-          weight: 2,
-        },
-        {
-          name: 'category',
-          weight: 1.5,
-        },
-        {
-          name: 'sub_category_1',
-          weight: 1.2,
-        },
-        {
-          name: 'sub_category_2',
-          weight: 1.2,
-        },
-        {
-          name: 'sub_category_3',
-          weight: 1.2,
-        },
-        {
-          name: 'lead_crew',
-          weight: 1,
-        },
-        {
-          name: 'asst_1',
-          weight: 0.8,
-        },
-        {
-          name: 'asst_2',
-          weight: 0.8,
-        },
-        {
-          name: 'asst_3',
-          weight: 0.8,
-        },
-        {
-          name: 'city',
-          weight: 1,
-        },
-        {
-          name: 'state',
-          weight: 1,
-        },
-        {
-          name: 'hdd_alpha',
-          weight: 0.8,
-        },
-        {
-          name: 'hdd_beta',
-          weight: 0.8,
-        },
-        {
-          name: 'division',
-          weight: 1,
-        },
-        {
-          name: 'year',
-          weight: 0.5,
-        },
-      ],
+      keys: archiveSearchKeys,
       threshold: 0.25,
       ignoreLocation: true,
       minMatchCharLength: 2,
@@ -420,14 +375,22 @@ function Archive() {
   }, [records])
 
   const searchedRecords = useMemo(() => {
-    if (!search.trim()) {
-      return records
+    const query = search.trim()
+    if (!query) return records
+
+    if (exactSearch) {
+      const literal = query.toLowerCase()
+      return records.filter((record) =>
+        archiveSearchKeys.some(({ name }) => {
+          const value = name === 'clients.client_name' ? record.clients?.client_name : record[name]
+          return (typeof value === 'string' || typeof value === 'number')
+            && String(value).toLowerCase().includes(literal)
+        }),
+      )
     }
 
-    return fuse.search(search.trim()).map(
-      (result) => result.item,
-    )
-  }, [records, search, fuse])
+    return fuse.search(query).map((result) => result.item)
+  }, [records, search, exactSearch, fuse])
 
   /*
    * --------------------------------------------------------------------------
@@ -656,7 +619,7 @@ function Archive() {
         const label = archiveFilters.find((filter) => filter.key === key)?.label
         return [label + ' ' + value]
       })
-      if (search.trim()) facets.unshift('Search “' + search.trim() + '”')
+      if (search.trim()) facets.unshift((exactSearch ? 'Exact search “' : 'Search “') + search.trim() + '”')
 
       await exportArchive(
         exportFormat,
@@ -1053,17 +1016,31 @@ function Archive() {
             Search archive
           </label>
 
-          <input
-            id="archive-search"
-            type="search"
-            value={search}
-            onChange={(event) => {
-              setSearch(event.target.value)
-              setPage(1)
-            }}
-            placeholder="Search client, project, category, crew, HDD, city..."
-            className="archive-search-input"
-          />
+          <div className="archive-search-controls">
+            <input
+              id="archive-search"
+              type="search"
+              value={search}
+              onChange={(event) => {
+                setSearch(event.target.value)
+                setPage(1)
+              }}
+              placeholder="Search client, project, category, crew, HDD, city..."
+              className="archive-search-input"
+            />
+            <label className="archive-search-mode">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={exactSearch}
+                onChange={(event) => {
+                  setExactSearch(event.target.checked)
+                  setPage(1)
+                }}
+              />
+              Exact matches
+            </label>
+          </div>
         </section>
 
         {/* ---------------------------------------------------------------- */}
